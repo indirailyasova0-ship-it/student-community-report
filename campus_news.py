@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """A small, moderated Telegram channel for campus announcements."""
 
-import html
 from html.parser import HTMLParser
 import json
 import logging
@@ -45,7 +44,11 @@ class TextExtractor(HTMLParser):
 def clean(value, limit=1200):
     parser = TextExtractor()
     parser.feed(value or "")
-    return re.sub(r"\s+", " ", html.unescape(" ".join(parser.parts))).strip()[:limit]
+    return normalize(" ".join(parser.parts), limit)
+
+
+def normalize(value, limit=1200):
+    return re.sub(r"\s+", " ", value).strip()[:limit]
 
 
 def category(text):
@@ -57,8 +60,11 @@ def category(text):
 
 
 def valid_link(url):
-    parsed = urllib.parse.urlsplit(url)
-    return parsed.scheme in ("https", "http") and bool(parsed.netloc) and not parsed.username and not parsed.password
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        return parsed.scheme in ("https", "http") and bool(parsed.netloc) and not parsed.username and not parsed.password
+    except ValueError:
+        return False
 
 
 def request_json(url, data=None):
@@ -83,13 +89,27 @@ def xml_text(element, name):
     return "" if child is None else "".join(child.itertext())
 
 
-def parse_feed(payload):
+def join_link(base, link):
+    try:
+        return urllib.parse.urljoin(base, link)
+    except ValueError:
+        return ""
+
+
+def parse_feed(payload, base_url=""):
     root = ET.fromstring(payload)
     atom = "{http://www.w3.org/2005/Atom}"
+    xml_base = "{http://www.w3.org/XML/1998/namespace}base"
     if root.tag == atom + "feed":
         for item in root.findall(atom + "entry"):
             links = item.findall(atom + "link")
-            link = next((x.get("href", "") for x in links if x.get("rel", "alternate") == "alternate"), "")
+            alternate = next((x for x in links if x.get("rel", "alternate") == "alternate"), None)
+            link = ""
+            if alternate is not None and alternate.get("href"):
+                base = join_link(base_url, root.get(xml_base, ""))
+                base = join_link(base, item.get(xml_base, ""))
+                base = join_link(base, alternate.get(xml_base, ""))
+                link = join_link(base, alternate.get("href", ""))
             yield {
                 "id": xml_text(item, atom + "id") or link,
                 "url": link,
@@ -100,6 +120,8 @@ def parse_feed(payload):
     else:
         for item in root.findall("./channel/item"):
             link = xml_text(item, "link").strip()
+            if link:
+                link = join_link(base_url, link)
             yield {
                 "id": xml_text(item, "guid") or link,
                 "url": link,
@@ -145,7 +167,7 @@ class TelegramPreviewParser(HTMLParser):
         if self.depth == 0:
             post = self.item["id"]
             if re.fullmatch(r"[A-Za-z0-9_]+/[0-9]+", post):
-                text = clean(" ".join(self.item["parts"]))
+                text = normalize(" ".join(self.item["parts"]))
                 self.items.append({
                     "id": post, "url": "https://t.me/" + post,
                     "title": text[:150] or "Публикация с медиа — откройте источник",
@@ -161,7 +183,7 @@ def fetch_source(source, instagram_token):
             payload = response.read(MAX_RESPONSE + 1)
         if len(payload) > MAX_RESPONSE:
             raise ValueError("feed too large")
-        return list(parse_feed(payload))
+        return list(parse_feed(payload, source["url"]))
     if source["type"] == "telegram_public":
         url = "https://t.me/s/" + source["username"]
         request = urllib.request.Request(url, headers={"User-Agent": "CampusNewsPilot/1.0"})
@@ -261,6 +283,9 @@ def process_command(db, token, channel, chat_id, text):
         return
     if command not in ("/show", "/edit", "/approve", "/reject") or len(parts) < 2 or not parts[1].isdigit():
         notify(token, chat_id, "Неизвестная команда. Используйте /help.")
+        return
+    if len(parts[1]) > 19 or int(parts[1]) > 9223372036854775807:
+        notify(token, chat_id, "Некорректный ID объявления.")
         return
     row = db.execute("SELECT * FROM notices WHERE id=?", (int(parts[1]),)).fetchone()
     if not row:
@@ -362,7 +387,14 @@ def main():
             for update in updates:
                 message = update.get("message", {})
                 if is_admin_message(message, admins):
-                    process_command(db, token, channel, message["from"]["id"], message["text"])
+                    try:
+                        process_command(db, token, channel, message["from"]["id"], message["text"])
+                    except (OSError, ValueError, KeyError) as exc:
+                        logging.warning("Command failed (%s)", type(exc).__name__)
+                        try:
+                            notify(token, message["from"]["id"], "Ошибка команды. Перед повторной публикацией проверьте канал.")
+                        except (OSError, ValueError, KeyError):
+                            logging.warning("Could not notify editor")
                 offset = update["update_id"] + 1
                 db.execute("INSERT OR REPLACE INTO settings VALUES ('offset', ?)", (str(offset),))
                 db.commit()

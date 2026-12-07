@@ -19,6 +19,11 @@ class CampusNewsTests(unittest.TestCase):
           <title>Study abroad</title><link href="https://example.org/2"/><summary>Exchange</summary></entry></feed>"""
         self.assertEqual(list(app.parse_feed(rss))[0]["text"], "Apply now")
         self.assertEqual(list(app.parse_feed(atom))[0]["url"], "https://example.org/2")
+        relative = b'''<feed xmlns="http://www.w3.org/2005/Atom" xml:base="/news/"><entry xml:base="campus/">
+          <id>3</id><title>News</title><link xml:base="../" href="3"/></entry></feed>'''
+        self.assertEqual(list(app.parse_feed(relative, "https://example.org/feed"))[0]["url"], "https://example.org/news/3")
+        malformed = b"<rss><channel><item><link>https://[broken</link></item><item><link>/ok</link></item></channel></rss>"
+        self.assertEqual(list(app.parse_feed(malformed, "https://example.org/feed"))[1]["url"], "https://example.org/ok")
         self.assertEqual(app.category("Study abroad workshop"), "study_abroad")
         self.assertEqual(app.category("Клубная вечеринка"), "party")
         self.assertEqual(app.category("No matching words"), "other")
@@ -26,11 +31,11 @@ class CampusNewsTests(unittest.TestCase):
     def test_telegram_preview(self):
         parser = app.TelegramPreviewParser()
         parser.feed('''<div class="tgme_widget_message" data-post="websteruniversitysga/123">
-          <div class="tgme_widget_message_text">Club <a>event</a><br>Friday</div>
+          <div class="tgme_widget_message_text">Club <a>event</a><br>Friday &lt;student ID&gt;</div>
           <a><time datetime="2026-01-01T10:00:00Z">date</time></a></div>
           <div data-post="websteruniversitysga/124"><div>photo</div></div>''')
         self.assertEqual(parser.items[0]["url"], "https://t.me/websteruniversitysga/123")
-        self.assertEqual(parser.items[0]["text"], "Club event Friday")
+        self.assertEqual(parser.items[0]["text"], "Club event Friday <student ID>")
         self.assertEqual(parser.items[0]["date"], "2026-01-01T10:00:00Z")
         self.assertIn("медиа", parser.items[1]["title"])
 
@@ -39,6 +44,7 @@ class CampusNewsTests(unittest.TestCase):
             {"id": "a", "url": "https://example.org/1", "title": "event", "text": "", "date": ""},
             {"id": "b", "url": "https://example.org/1", "title": "event", "text": "", "date": ""},
             {"id": "c", "url": "javascript:alert(1)", "title": "event", "text": "", "date": ""},
+            {"id": "d", "url": "https://[broken", "title": "event", "text": "", "date": ""},
         ]
         self.assertEqual(app.collect(self.db, SOURCE, items), 1)
         self.assertEqual(app.collect(self.db, SOURCE, items), 0)
@@ -61,6 +67,8 @@ class CampusNewsTests(unittest.TestCase):
         self.assertEqual(sum(call.args[1] == "@channel" for call in notify.call_args_list), 1)
         app.process_command(self.db, "token", "@channel", 123, "/reject 2")
         self.assertEqual(self.db.execute("SELECT status FROM notices WHERE id=2").fetchone()[0], "rejected")
+        app.process_command(self.db, "token", "@channel", 123, "/show 999999999999999999999999")
+        self.assertIn("Некорректный ID", notify.call_args.args[2])
 
     @patch("campus_news.notify", side_effect=ValueError("API error"))
     def test_failed_publication_stays_pending(self, notify):
