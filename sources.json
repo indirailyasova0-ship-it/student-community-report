@@ -1,0 +1,16 @@
+[
+  {
+    "id": "webster-tashkent-telegram",
+    "name": "Webster University in Tashkent",
+    "kind": "университет",
+    "type": "telegram_public",
+    "username": "websteruniversitytashkent"
+  },
+  {
+    "id": "webster-sga-telegram",
+    "name": "Webster University SGA",
+    "kind": "студенческая организация",
+    "type": "telegram_public",
+    "username": "websteruniversitysga"
+  }
+]
