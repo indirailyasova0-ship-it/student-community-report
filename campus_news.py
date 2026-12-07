@@ -300,6 +300,12 @@ def process_command(db, token, channel, chat_id, text):
     notify(token, chat_id, "Опубликовано.")
 
 
+def is_admin_message(message, admins):
+    sender = message.get("from", {}).get("id")
+    chat = message.get("chat", {})
+    return sender in admins and chat.get("type") == "private" and chat.get("id") == sender and isinstance(message.get("text"), str)
+
+
 def validate_sources(sources):
     ids = set()
     for source in sources:
@@ -355,10 +361,8 @@ def main():
             updates = telegram(token, "getUpdates", {"offset": offset, "timeout": 20, "allowed_updates": '["message"]'})
             for update in updates:
                 message = update.get("message", {})
-                sender = message.get("from", {}).get("id")
-                chat = message.get("chat", {})
-                if sender in admins and chat.get("type") == "private" and chat.get("id") == sender and isinstance(message.get("text"), str):
-                    process_command(db, token, channel, sender, message["text"])
+                if is_admin_message(message, admins):
+                    process_command(db, token, channel, message["from"]["id"], message["text"])
                 offset = update["update_id"] + 1
                 db.execute("INSERT OR REPLACE INTO settings VALUES ('offset', ?)", (str(offset),))
                 db.commit()
